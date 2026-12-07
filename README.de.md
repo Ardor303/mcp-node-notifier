@@ -265,7 +265,7 @@ Optionale Einstellungen:
 - `repeat_minutes`: nur für Rückfragen; `0` deaktiviert Wiederholungen, sonst 0,1–1440 Minuten. Standard: 5 Minuten.
 - `repeat_mode`: `both`, `notification` oder `sound`. Die erste Meldung zeigt immer einen Quittierungsbutton. Reine Tonwiederholungen benötigen eine eigene Audiodatei, Lautstärke größer null und aktivierten Ton.
 
-Das Werkzeug gibt sofort eine ID zurück und wartet weder auf die Wiedergabe noch auf einen Klick. Es bestätigt die Einplanung; Betriebssystemeinstellungen können die Anzeige trotzdem verhindern. Später erkannte Anzeige- oder Audiofehler erscheinen in `list_notifications`.
+Das Werkzeug gibt eine ID zurück, ohne das Ende der Wiedergabe oder einen Klick abzuwarten. Unter Windows kann die Zustellungsprüfung einige Sekunden dauern. Pausierte Erinnerungen melden ihren Planungszustand zurück; eine erfolgreiche Verlaufsprüfung bestätigt einen Eintrag im Benachrichtigungscenter, nicht dass der Nutzer ihn gesehen hat. Anzeige- oder Audiofehler erscheinen in `last_error` und `list_notifications`.
 
 ### `acknowledge_notification`
 
@@ -279,7 +279,7 @@ Stoppt Wiederholungen und eine laufende eigene Audiowiedergabe für diese Meldun
 
 ### `list_notifications`
 
-Mit `{}` aufrufen, um die Meldungen dieser MCP-Verbindung zu prüfen: Zustand, Zustellungsanzahl, Wiederholungseinstellungen und `last_error`. Zustände sind unter anderem `active`, `sent`, `acknowledged` und `superseded`.
+Mit `{}` aufrufen, um die Meldungen dieser MCP-Verbindung zu prüfen: Zustand, Zustellungsanzahl, Wiederholungseinstellungen, `paused`, `pause_reason` und `last_error`. Zustände sind unter anderem `active`, `sent`, `acknowledged`, `superseded` und `suppressed`. Eine pausierte Rückfrage bleibt `active`, mit `repeating: false`, bis sie fortgesetzt wird.
 
 ### `list_notification_profiles`
 
@@ -397,6 +397,29 @@ Weitere Angaben stehen bei den [Assets](assets/README.md) und in den [Lizenzhinw
 - **Linux:** notify-send erzeugt Meldungen und Buttons; `ffplay` oder `paplay` spielt Audio. Buttons, Verlauf und Schließen hängen vom Benachrichtigungsdienst ab. Das Werkzeug kann Erinnerungen auch stoppen, wenn der Desktop keinen Button anbietet.
 
 Wenn nichts erscheint, den globalen Benachrichtigungsschalter, die Einstellungen der sendenden App und „Bitte nicht stören“ prüfen. Bei fehlendem Ton Dateipfad, Lautstärke und Ausgabegerät prüfen. Ein erfolgreicher `--check` bestätigt noch keine Desktop-Zustellung.
+
+### Windows: Zustellung und verschwundene Meldungen
+
+Vor einer eigenen Audiowiedergabe prüft das Tool, ob die konkrete Meldung im Windows-Benachrichtigungscenter vorhanden ist. Bei Rückfragen muss auch der Quittierungsbutton mit dem Rückkanal dieser MCP-Verbindung enthalten sein. Der Start des nativen Hilfsprogramms allein gilt nicht als erfolgreiche Zustellung.
+
+- Bei `repeat_mode: "sound"` bleibt eine vorhandene Meldung bestehen. Wurde sie entfernt, erzeugt die nächste Wiederholung sie samt Button neu, bevor der Ton startet.
+- Wird eine Meldung während ihrer eigenen Audiowiedergabe entfernt, stoppt der Ton nach Erkennen der Entfernung, normalerweise innerhalb von etwa einer Sekunde. Das Entfernen quittiert die Erinnerung nicht; die nächste geplante Wiederholung kann sie wiederherstellen.
+- Bei fehlgeschlagener oder unbestätigter Zustellung, fehlendem Button oder nicht lesbarem Benachrichtigungsverlauf bleibt die eigene Audiowiedergabe aus. Rückfragen versuchen es im normalen Intervall erneut; die Ursache steht in `last_error`.
+- Der Quittierungsbutton beendet die Erinnerung weiterhin dauerhaft. Ein Klick während einer Zustellungsprüfung kann weder Ton noch Timer erneut starten.
+
+Die Prüfung verwendet die Windows-[Benachrichtigungsverlauf-API](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotificationhistory.gethistory). Native Systemtöne bleiben Bestandteil der Windows-Meldung selbst. Unter macOS und Linux besitzen diese Adapter keine entsprechende Verlaufsprüfung; reine Tonwiederholungen fordern dort ebenfalls eine neue Meldung an. Eine vollständige Zustellungsbestätigung wie unter Windows ist dort nicht verfügbar. Gemeldete Zustellungsfehler stoppen eigene Töne auf allen Plattformen.
+
+### Windows: „Bitte nicht stören“
+
+Die Windows-Benachrichtigungseinstellungen werden etwa einmal pro Sekunde geprüft. Wenn **„Bitte nicht stören“** eingeschaltet wird oder Benachrichtigungen global beziehungsweise für die sendende App deaktiviert werden, stoppt die eigene Audiowiedergabe und wartende Erinnerungen pausieren. Neue Rückfragen werden währenddessen ebenfalls zurückgestellt.
+
+Sobald Benachrichtigungen wieder erlaubt sind, erscheint für jede noch offene Rückfrage eine neue Meldung mit Quittierungsbutton – auch bei reinen Tonwiederholungen. Ab dann beginnt ihr normales Intervall erneut; ausgefallene Wiederholungen werden nicht nachgeholt. Quittierte, ersetzte oder erledigte Rückfragen starten nicht erneut. Eine Konfigurationsänderung ist nicht nötig.
+
+Einmalige Erfolgs-, Fehler- und Infomeldungen werden bei „Bitte nicht stören“ stumm an Windows übergeben, damit sie im Benachrichtigungscenter erhalten bleiben können. Bei deaktivierten Benachrichtigungen erhalten sie den Zustand `suppressed` und werden später nicht nachgeholt.
+
+Die Erkennung von „Bitte nicht stören“ benötigt die Windows-[NotificationMode-API](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotificationmanagerforuser.notificationmode). Bei älteren Windows-Versionen oder nicht ermittelbarem Zustand verwendet das Tool den nativen Benachrichtigungston statt eigener Audiodateien, damit Windows die Wiedergabe steuert. Reine Tonwiederholungen zeigen dann ebenfalls eine Meldung. Fällt die Statusabfrage während einer Pause aus, bleiben Erinnerungen pausiert, bis der Zustand wieder gelesen werden kann.
+
+**Falls eine Meldung verschwunden ist:** Den Agenten im auslösenden Chat bitten, `list_notifications` aufzurufen und anschließend die betreffende ID mit `acknowledge_notification` zu quittieren. Das stoppt auch pausierte Erinnerungen ohne sichtbaren Button. Ein Neustart dieses MCP-Servers beendet alle seine Erinnerungen.
 
 Die Timer laufen im MCP-Prozess, nicht in einem separaten Autostart-Dienst. Sie funktionieren während einer Rückfrage weiter, **solange der Client diesen Prozess laufen lässt**. Das Beenden des Servers stoppt die Erinnerungen; Zustände überleben keinen Neustart. Unterschiedliche MCP-Verbindungen haben getrennte Zustände.
 

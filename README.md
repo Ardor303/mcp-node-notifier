@@ -265,7 +265,7 @@ Optional settings:
 - `repeat_minutes`: waiting only; `0` disables repeats, otherwise 0.1–1440 minutes. Default: 5 minutes.
 - `repeat_mode`: `both`, `notification` or `sound`. The first delivery always shows an acknowledgement button. Sound-only repeats require a custom audio file, nonzero volume and sound enabled.
 
-The tool returns an ID promptly, without waiting for playback or a human click. It confirms scheduling; OS settings may still suppress display. Later delivery or playback errors appear in `list_notifications`.
+The tool returns an ID without waiting for playback to finish or for a human click. On Windows, delivery confirmation can take a few seconds. Paused reminders return their scheduling state; a successful history check confirms an entry in Notification Center, not that the user has seen it. Delivery or playback errors appear in `last_error` and `list_notifications`.
 
 ### `acknowledge_notification`
 
@@ -279,7 +279,7 @@ Stops repeats and current custom audio for that notification. The button does th
 
 ### `list_notifications`
 
-Call with `{}` to inspect notifications in this MCP connection: state, delivery count, repeat settings and `last_error`. States include `active`, `sent`, `acknowledged` and `superseded`.
+Call with `{}` to inspect notifications in this MCP connection: state, delivery count, repeat settings, `paused`, `pause_reason` and `last_error`. States include `active`, `sent`, `acknowledged`, `superseded` and `suppressed`. A paused waiting notification stays `active`, with `repeating: false` until it resumes.
 
 ### `list_notification_profiles`
 
@@ -397,6 +397,29 @@ See [asset details](assets/README.md) and [third-party notices](THIRD_PARTY_NOTI
 - **Linux:** notify-send supplies notifications/buttons; `ffplay` or `paplay` plays audio. Button availability, history and closing behavior depend on the desktop daemon. The tool can stop reminders even if the desktop offers no button.
 
 If nothing appears, check the global notification switch, the sender app's notification settings and Do Not Disturb. If there is no sound, check the configured file, volume and output device. A valid `--check` result does not prove desktop delivery.
+
+### Windows delivery and missing notifications
+
+Before playing a custom sound, the tool checks Windows Notification Center for the exact notification. Waiting notifications must also contain the acknowledgement button linked to this MCP connection. Starting the native helper alone does not count as successful delivery.
+
+- With `repeat_mode: "sound"`, an existing notification stays in place. If it has been removed, the next repeat recreates it with its button before playing audio.
+- Removing a notification while its custom audio is playing stops that audio when the removal is detected, normally within about a second. Removal does not acknowledge the reminder; the next scheduled repeat can restore it.
+- Failed or unconfirmed delivery, a missing button or unavailable notification history prevents custom audio. Waiting reminders retry at their normal interval; inspect `last_error` for the cause.
+- Clicking the acknowledgement button still stops the reminder permanently. A click during a delivery check cannot restart its sound or timer.
+
+This check uses the Windows [notification history API](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotificationhistory.gethistory). Native system sounds remain part of the Windows notification itself. On macOS and Linux, where these adapters have no equivalent history check, sound-only repeats also request a fresh notification; full Windows-style delivery confirmation is not available there. Reported delivery errors stop custom audio on all platforms.
+
+### Windows Do Not Disturb
+
+Windows notification settings are checked about once per second. Turning on **Do Not Disturb**, disabling notifications globally or disabling the sender's notifications stops custom audio and pauses waiting reminders. New waiting notifications are also deferred while these settings block them.
+
+Once notifications are allowed again, each still-active waiting reminder shows a fresh notification with its acknowledgement button, including reminders configured for sound-only repeats. Its normal interval starts again from there; missed repeats are not replayed. Acknowledged, replaced or completed reminders do not resume. No configuration change is needed.
+
+One-time success, error and info messages are sent silently during Do Not Disturb so Windows can retain them in Notification Center. If notifications are disabled, they are reported as `suppressed` and are not replayed later.
+
+Detecting Do Not Disturb requires Windows to expose the [NotificationMode API](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotificationmanagerforuser.notificationmode). On older Windows versions or when the state cannot be determined, the tool uses the native notification sound instead of custom audio so Windows controls whether it plays. Sound-only reminders also show a notification in this fallback mode. If the status helper fails while reminders are paused, they stay paused until the status can be read again.
+
+**If a notification has disappeared:** ask the agent in the chat that created it to call `list_notifications`, then `acknowledge_notification` with that notification's ID. This also stops paused reminders without needing the button. Restarting that MCP server stops all its reminders.
 
 Timers live in the MCP process, not a separate autostart service. They continue while the agent waits **as long as the client keeps that process running**. Closing the server stops reminders; state does not survive a restart. Different MCP connections have separate state.
 

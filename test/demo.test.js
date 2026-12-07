@@ -110,6 +110,31 @@ test('one-shot profile demo needs no acknowledgement and leaves time for audio',
   f.assertClosed();
 });
 
+test('a demo started during Do Not Disturb stays alive until it can resume and be acknowledged', async t => {
+  const f = await fixture(t);
+  let policy = { paused: true, customAudio: false, reason: 'do-not-disturb' }, listener, markShown;
+  const displayed = new Promise(resolve => { markShown = resolve; });
+  f.desktop.getNotificationPolicy = async () => policy;
+  f.desktop.onNotificationPolicyChange = callback => { listener = callback; return () => { listener = null; }; };
+  const show = f.desktop.show;
+  f.desktop.show = async (...args) => { await show(...args); markShown(); };
+  const running = f.run('--profile', 'customNotify');
+  await f.ready;
+  assert.equal(f.output[0].paused, true);
+  assert.equal(f.shown.length, 0);
+  assert.equal(f.played.length, 0);
+  await f.tick(15000);
+  assert.equal(f.shown.length, 0);
+  policy = { paused: false, customAudio: true, reason: null };
+  listener(policy);
+  await displayed;
+  f.shown[0].ack();
+  await f.tick(250);
+  assert.equal(await running, 0);
+  assert.equal(f.output.at(-1).acknowledgementReceived, true);
+  f.assertClosed();
+});
+
 test('default click demo stays localized and reports an unacknowledged timeout', async t => {
   const f = await fixture(t);
   const running = f.run('--lang', 'de', '--silent', '--max-minutes', '1');

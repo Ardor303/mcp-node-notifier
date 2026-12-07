@@ -7,6 +7,13 @@ export class NotificationManager {
     this.entries = new Map();
     this.tasks = new Map();
     this.closed = false;
+    this.unsubscribePolicy = desktop.onNotificationPolicyChange?.(policy => this.policyChanged(policy));
+    this.unsubscribeRemoved = desktop.onNotificationRemoved?.(id => {
+      const entry = this.entries.get(id);
+      if (!entry || !['active', 'sent'].includes(entry.status)) return;
+      entry.needsToast = true;
+      this.audio.stop(id);
+    });
   }
 
   async notify(input) {
@@ -35,7 +42,8 @@ export class NotificationManager {
     if (previousId && input.kind !== 'info') this.acknowledge(previousId, 'superseded');
     const entry = {
       id: randomUUID(), input: { ...input }, status: 'active', createdAt: this.now(),
-      intervalMs: minutes * 60000, repeatMode, count: 0, lastError: null, timer: null, pending: null
+      intervalMs: minutes * 60000, repeatMode, count: 0, lastError: null, timer: null, pending: null,
+      paused: false, pauseReason: null, needsToast: false, delivery: null, generation: 0
     };
     this.entries.set(entry.id, entry);
     if (input.kind === 'waiting') this.tasks.set(input.task_id, entry.id);
@@ -46,41 +54,102 @@ export class NotificationManager {
     return this.summary(entry);
   }
 
-  async deliver(entry, repeat, initialSettings) {
+  deliver(entry, repeat, initialSettings, resumeOnly = false) {
+    // A policy change can arrive while a delivery is in flight. Serialize per ID
+    // so resuming cannot race the previous toast or create duplicate timers.
+    const run = () => this.deliverNow(entry, repeat, initialSettings, resumeOnly);
+    const delivery = entry.delivery ? entry.delivery.then(run, run) : run();
+    entry.delivery = delivery;
+    return delivery.finally(() => { if (entry.delivery === delivery) entry.delivery = null; });
+  }
+
+  async deliverNow(entry, repeat, initialSettings, resumeOnly) {
     if (entry.status !== 'active') return;
+    if (resumeOnly && !entry.paused) return;
+    let generation;
+    const reportError = error => {
+      if (generation !== undefined && generation !== entry.generation
+        || this.closed || entry.paused || !['active', 'sent'].includes(entry.status)) return;
+      entry.lastError = error.message;
+      entry.needsToast = true;
+      this.audio.stop(entry.id);
+      this.log(`[${entry.id}] ${error.message}`);
+    };
     try {
       const settings = initialSettings || await this.config.profile(entry.input.profile);
       if (entry.status !== 'active') return;
       if (settings.kind !== entry.input.kind) throw new Error('The profile kind changed. Start a new notification to use its new behavior.');
-      const show = !repeat || entry.repeatMode !== 'sound';
-      const play = entry.input.sound !== false && (!repeat || entry.repeatMode !== 'notification');
-      const onError = error => {
-        if (entry.status !== 'active' && entry.status !== 'sent') return;
-        entry.lastError = error.message;
-        this.log(`[${entry.id}] ${error.message}`);
-      };
+      const readPolicy = await this.desktop.getNotificationPolicy?.();
+      if (entry.status !== 'active' || this.closed) return;
+      const policy = this.policy ?? readPolicy ?? { paused: false, customAudio: true };
+      if (policy.paused) {
+        if (entry.input.kind === 'waiting') { this.pause(entry, policy.reason); return; }
+        if (policy.reason !== 'do-not-disturb') {
+          entry.status = 'suppressed'; entry.pauseReason = policy.reason; return;
+        }
+        // One-shot messages still go to Windows silently during DND, where the
+        // system can retain them in Notification Center.
+      }
+      entry.paused = false;
+      entry.pauseReason = null;
+      let show = !repeat || entry.repeatMode !== 'sound' || entry.needsToast || entry.count === 0 || !policy.customAudio;
+      const play = !policy.paused && entry.input.sound !== false && (!repeat || entry.count === 0 || entry.repeatMode !== 'notification');
+      generation = ++entry.generation;
+      entry.lastError = null;
+      this.audio.stop(entry.id);
+      const current = () => generation === entry.generation && entry.status === 'active' && !entry.paused && !this.closed;
+      // Without a history API, refresh the notification instead of assuming its
+      // button still exists. Windows verifies the exact toast and callback button.
+      if (!show) show = !await this.desktop.isPresent?.(entry.id);
+      if (!current()) return;
+      // Removal can be reported while the presence check is in flight.
+      show ||= entry.needsToast;
+      entry.needsToast = false;
       if (show) await this.desktop.show({
         id: entry.id, title: entry.input.title || settings.title,
         message: settings.template
           ? settings.template.replace(/\{\{message\}\}/g, () => entry.input.message).replace(/\{\{task\}\}/g, () => entry.input.task_id || '')
           : entry.input.message,
-        icon: settings.icon, sound: play && !settings.audio.file && settings.audio.volume > 0,
+        icon: settings.icon, sound: play && (!settings.audio.file || !policy.customAudio) && settings.audio.volume > 0,
         acknowledge: entry.input.kind === 'waiting', label: settings.acknowledgeLabel
-      }, () => this.acknowledge(entry.id), onError);
-      if (entry.status !== 'active') return;
+      }, () => this.acknowledge(entry.id), reportError);
+      if (!current() || entry.lastError || entry.needsToast) return;
       entry.count += 1;
       entry.lastSentAt = this.now();
-      if (play && settings.audio.file) {
-        entry.pending = this.audio.play(entry.id, settings.audio).catch(onError);
+      if (play && settings.audio.file && policy.customAudio && !this.policy?.paused && this.policy?.customAudio !== false) {
+        entry.pending = this.audio.play(entry.id, settings.audio).catch(reportError);
       }
     } catch (error) {
-      entry.lastError = error.message;
-      this.log(`[${entry.id}] ${error.message}`);
+      reportError(error);
+    }
+  }
+
+  pause(entry, reason) {
+    entry.paused = true;
+    entry.pauseReason = reason;
+    entry.needsToast = true;
+    entry.generation += 1;
+    if (entry.timer) this.clock.clearTimeout(entry.timer);
+    entry.timer = null;
+    this.audio.stop(entry.id);
+  }
+
+  policyChanged(policy) {
+    this.policy = policy;
+    if (this.closed) return;
+    for (const entry of this.entries.values()) {
+      if (entry.status !== 'active' && entry.status !== 'sent') continue;
+      if (policy.paused || !policy.customAudio) this.audio.stop(entry.id);
+      if (entry.status !== 'active' || entry.input.kind !== 'waiting') continue;
+      if (policy.paused) this.pause(entry, policy.reason);
+      else if (entry.paused) {
+        void this.deliver(entry, true, undefined, true).then(() => this.schedule(entry));
+      }
     }
   }
 
   schedule(entry) {
-    if (this.closed || entry.status !== 'active' || !entry.intervalMs) return;
+    if (this.closed || entry.status !== 'active' || entry.paused || !entry.intervalMs || entry.timer) return;
     entry.timer = this.clock.setTimeout(async () => {
       entry.timer = null;
       await this.deliver(entry, true);
@@ -93,6 +162,9 @@ export class NotificationManager {
     if (!entry) throw new Error(`Unknown notification: ${id}`);
     if (entry.status !== 'active' && entry.status !== 'sent') return this.summary(entry);
     entry.status = reason;
+    entry.paused = false;
+    entry.pauseReason = null;
+    entry.generation += 1;
     if (entry.timer) this.clock.clearTimeout(entry.timer);
     entry.timer = null;
     this.audio.stop(id);
@@ -104,7 +176,8 @@ export class NotificationManager {
 
   summary(entry) {
     return { id: entry.id, task_id: entry.input.task_id ?? null, kind: entry.input.kind, profile: entry.input.profile, status: entry.status,
-      repeating: entry.status === 'active' && entry.intervalMs > 0, repeat_minutes: entry.intervalMs / 60000,
+      repeating: entry.status === 'active' && !entry.paused && entry.intervalMs > 0, repeat_minutes: entry.intervalMs / 60000,
+      paused: entry.status === 'active' && entry.paused, pause_reason: entry.pauseReason,
       repeat_mode: entry.repeatMode, deliveries: entry.count, last_error: entry.lastError };
   }
   list() { return [...this.entries.values()].map(entry => this.summary(entry)); }
@@ -117,6 +190,8 @@ export class NotificationManager {
   }
   async close() {
     this.closed = true;
+    this.unsubscribePolicy?.();
+    this.unsubscribeRemoved?.();
     for (const entry of this.entries.values()) if (entry.status === 'active' || entry.status === 'sent') this.acknowledge(entry.id, 'stopped');
     this.audio.close();
     await this.desktop.close();

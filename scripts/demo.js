@@ -48,7 +48,7 @@ export async function runDemo(args, adapters = {}) {
       sound: !values.silent, repeat_minutes: waiting ? (values['center-test'] ? 2 : 0.25) : 0
     });
     log(JSON.stringify(result));
-    if (result.last_error || result.deliveries === 0) return 1;
+    if (result.last_error || (result.deliveries === 0 && !result.paused)) return 1;
     const startedAt = now();
     const deadline = startedAt + maxMinutes * 60000;
     // Keep one-shot tests alive for the banner and custom audio (including player startup).

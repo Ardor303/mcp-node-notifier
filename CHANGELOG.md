@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Verify Windows notification presence and acknowledgement buttons before custom audio. Restore removed sound-only reminders at the next repeat; stop playback when their notification disappears and suppress audio on failed or unconfirmed delivery.
+- Add regression coverage for fresh delivery confirmation, missing buttons, cleared notifications, unavailable history, late errors and acknowledgement races. Refresh sound-only reminders on platforms without a history check.
+- Pause Windows waiting reminders and custom audio during Do Not Disturb or disabled notifications; restore a fresh acknowledgement button when notifications are allowed again, including sound-only reminders.
+- Expose pause state through MCP tools and document how to stop reminders when their notification is missing. Fall back to native sound when Windows notification status is unavailable.
 - Select built-in or custom profiles in the standalone demo with `--profile`, preserving their configured title, icon, audio and message template.
 - Named custom notification profiles with explicit kinds and inheritance from the configured built-in profiles.
 - Optional `notify.profile` selection and `list_notification_profiles` for live profile discovery. Existing `kind` calls remain supported.

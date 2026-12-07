@@ -9,7 +9,7 @@ export function createServer(manager) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
     {
       name: 'notify',
-      description: 'Show a local notification using a built-in kind or a configured profile from list_notification_profiles. The profile supplies its kind, title, icon and audio settings. Waiting can repeat until acknowledged. Returns promptly; later delivery errors appear in list_notifications.',
+      description: 'Show a local notification using a built-in kind or a configured profile from list_notification_profiles. The profile supplies its kind, title, icon and audio settings. Waiting can repeat until acknowledged. On Windows, waiting reminders pause during Do Not Disturb or disabled notifications. Removed reminders regain their button before the next sound; custom audio requires confirmed notification delivery. Confirmation can take a few seconds; playback and human acknowledgement are not awaited. Inspect last_error or list_notifications for delivery failures.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         kind: { type: 'string', enum: ['success', 'error', 'waiting', 'info'], description: 'Select a built-in profile. Optional if profile is given; if both are given they must agree.' },
         profile: { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$', description: 'Configured profile name, e.g. customNotify. Discover names and their kinds with list_notification_profiles. Its kind controls waiting/completion behavior.' },
@@ -23,12 +23,12 @@ export function createServer(manager) {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
     },
     {
-      name: 'acknowledge_notification', description: 'Stop repetitions and audio for one notification. Does not answer a question or grant permission.',
+      name: 'acknowledge_notification', description: 'Stop repetitions and audio for one notification, including a paused reminder or one whose banner is no longer visible. Obtain its id from list_notifications. Does not answer a question or grant permission.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     {
-      name: 'list_notifications', description: 'Inspect current reminders, acknowledgements and asynchronous delivery/audio errors for this MCP connection.',
+      name: 'list_notifications', description: 'Inspect current reminders, acknowledgements, paused/pause_reason and asynchronous delivery/audio errors for this MCP connection. Use a returned id with acknowledge_notification to stop a reminder even without its visible button.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false }
     },
